@@ -79,11 +79,12 @@
       <div>
         <label class="f" for="engine">文字起こしの方式</label>
         <select id="engine">
-          <option value="auto">自動（端末内で処理できる方式を選択）</option>
-          <option value="chrome-local">Chrome 端末内の音声認識</option>
+          <option value="auto">自動（PC：ブラウザ内 Whisper）</option>
+          <option value="chrome-local">Chrome 端末内の音声認識（試験的）</option>
           <option value="whisper-small">ブラウザ内 Whisper（small・高精度／PC向け）</option>
           <option value="whisper-base">ブラウザ内 Whisper（base・軽量）</option>
-          <option value="chrome-cloud">Chrome 音声認識（音声を Google に送信）</option>
+          <option value="whisper-tiny">ブラウザ内 Whisper（tiny・最軽量／精度は低め）</option>
+          <option value="chrome-cloud">ブラウザの音声認識（音声を Google／Apple に送信）</option>
         </select>
       </div>
       <div>
@@ -95,9 +96,9 @@
       </div>
     </div>
     <div id="cloudConsent" class="msg warn hidden">
-      この方式は<strong>音声が Google のサーバー（Edge の場合は Microsoft）に送られます</strong>（会社として契約したサービスではありません）。
+      この方式は<strong>音声がブラウザ提供元のサーバー（Chrome は Google、iPhone の Safari は Apple、Edge は Microsoft）に送られます</strong>（会社として契約したサービスではありません）。
       面談の録音に使ってよいか社内ルールを確認のうえ、同意する場合のみチェックしてください。<br>
-      <label><input type="checkbox" id="cloudOk"> 内容を理解し、この面談で Google 送信方式を使うことに同意を得ています</label>
+      <label><input type="checkbox" id="cloudOk"> 内容を理解し、この面談で外部送信方式を使うことに同意を得ています</label>
     </div>
     <details style="margin-top:10px" id="calibBox">
       <summary>声の登録（任意・自動判定の精度が上がります）</summary>
@@ -563,7 +564,7 @@
   var isEdge = /Edg\//.test(navigator.userAgent);
   function ChromeEngine(local) {
     var self = this, rec = null, alive = false, gen = 0, phraseStart = {}, fails = 0, retryTimer = null;
-    this.label = local ? 'Chrome 端末内' : (isEdge ? 'ブラウザの音声認識（クラウド送信）' : 'Chrome 音声認識（Google送信）');
+    this.label = local ? 'Chrome 端末内' : (isEdge ? 'ブラウザの音声認識（Microsoft送信）' : (/iPhone|iPad|iPod|Macintosh/.test(navigator.userAgent) && !/Chrome|CriOS/.test(navigator.userAgent) ? 'ブラウザの音声認識（Apple送信）' : 'Chrome 音声認識（Google送信）'));
     this.local = local;
     function make() {
       var myGen = ++gen;
@@ -723,12 +724,31 @@
   function chooseEngine(choice) {
     if (TEST_MODE) return Promise.resolve(new MockEngine());
     if (choice === 'chrome-cloud') {
-      if (!SR) return Promise.reject(new Error('このブラウザは音声認識に対応していません。Chrome をお使いください。'));
-      if (!$('cloudOk').checked) return Promise.reject(new Error('Google 送信方式を使うには、同意のチェックが必要です。'));
+      if (!SR) return Promise.reject(new Error('このブラウザは音声認識に対応していません。PC の Chrome か、iPhone の Safari をお使いください。'));
+      if (!$('cloudOk').checked) return Promise.reject(new Error('外部送信方式を使うには、同意のチェックが必要です。'));
       return Promise.resolve(new ChromeEngine(false));
     }
-    if (choice === 'whisper-small' || choice === 'whisper-base') return Promise.resolve(new WhisperEngine(choice.split('-')[1]));
-    // chrome-local / auto
+    if (/^whisper-/.test(choice)) {
+      var size = choice.split('-')[1];
+      // スマホ（特に iPhone）は1タブで使えるメモリが少なく、大きいモデルではブラウザごと落ちる
+      if (isMobile() && size === 'small') return Promise.reject(new Error('スマホでは Whisper（small）はメモリ不足で落ちるため使えません。base か tiny を選んでください。'));
+      if (isIOS() && size !== 'tiny' && !iosWhisperConfirmed) {
+        iosWhisperConfirmed = true;
+        return Promise.reject(new Error('iPhone では Whisper（base）でもメモリ不足でページが落ちることがあります。試す場合はもう一度「開始」を押してください（落ちる場合は tiny か、PC での利用をおすすめします）。'));
+      }
+      return Promise.resolve(new WhisperEngine(size));
+    }
+    // 自動：Chrome の端末内音声認識は、版や端末によっては呼び出しただけでページごと落ちるため使わない
+    if (choice === 'auto') {
+      if (isMobile()) return Promise.reject(new Error(mobileAdvice()));
+      return Promise.resolve(new WhisperEngine(!navigator.gpu ? 'base' : 'small'));
+    }
+    // chrome-local（試験的）：落ちる可能性を伝え、2回目の「開始」で実行
+    if (!chromeLocalSupported()) return Promise.reject(new Error('この端末・ブラウザでは Chrome の端末内音声認識が使えません。'));
+    if (!localConfirmed) {
+      localConfirmed = true;
+      return Promise.reject(new Error('Chrome 端末内方式は試験的な機能で、Chrome の版や端末によってはページが落ちます（その場合はページを開き直し、別の方式を選んでください）。試す場合はもう一度「開始」を押してください。'));
+    }
     return chromeLocalAvailability().then(function (st) {
       if (st === 'available') return new ChromeEngine(true);
       if (st === 'downloadable' || st === 'downloading') {
@@ -737,12 +757,21 @@
           setStatus('');
           if (ok) return new ChromeEngine(true);
           if (choice === 'chrome-local') throw new Error('端末内の日本語音声認識を準備できませんでした。');
-          return new WhisperEngine(isMobile() || !navigator.gpu ? 'base' : 'small');
+              if (isMobile()) throw new Error(mobileAdvice());
+          return new WhisperEngine(!navigator.gpu ? 'base' : 'small');
         });
       }
       if (choice === 'chrome-local') throw new Error('この端末・ブラウザでは Chrome の端末内音声認識（日本語）が使えません。ブラウザ内 Whisper を選んでください。');
-      return new WhisperEngine(isMobile() || !navigator.gpu ? 'base' : 'small');
+      if (isMobile()) throw new Error(mobileAdvice());   // スマホでは重いモデルを自動で読み込まない
+      return new WhisperEngine(!navigator.gpu ? 'base' : 'small');
     });
+  }
+  var iosWhisperConfirmed = false, localConfirmed = false;
+  function isIOS() { return /iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent)); }
+  function mobileAdvice() {
+    return 'このスマホでは端末内だけで処理できる音声認識が使えません。次のどれかを選んでください：' +
+      '①「ブラウザの音声認識（' + (isIOS() ? 'Apple' : 'Google') + 'に送信）」を同意のうえ使う ' +
+      '②「Whisper（tiny）」を試す（端末内処理・精度は低め） ③ PC の Chrome で使う';
   }
   function isMobile() { return /Android|iPhone|iPad/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent)); }
   function setStatus(s) { $('status').textContent = s || ''; }
@@ -782,7 +811,7 @@
       return p.then(function () { return engine instanceof ChromeEngine ? engine.start() : null; });
     }).then(function () {
       if (enginesUsed.indexOf(engine.label) < 0) enginesUsed.push(engine.label);
-      $('engineBadge').textContent = engine.label + (engine.local ? '（端末内処理）' : '（音声をGoogleに送信）');
+      $('engineBadge').textContent = engine.label + (engine.local ? '（端末内処理）' : '（音声を外部に送信）');
       $('engineBadge').className = 'badge ' + (engine.local ? 'local' : 'cloud');
       $('pauseBtn').disabled = false; $('stopBtn').disabled = false;
       $('setupCard').querySelectorAll('input,select,button').forEach(function (el) { el.disabled = true; });
@@ -939,7 +968,9 @@
   window.addEventListener('beforeunload', function (e) { if (running) { e.preventDefault(); e.returnValue = ''; } });
 
   // 対応状況の事前表示
-  if (!SR && !TEST_MODE) {
+  if (isMobile() && !TEST_MODE) {
+    msg($('setupMsg'), 'warn', 'スマホでは「自動（端末内）」は使えません。「ブラウザの音声認識（外部送信）」か「Whisper（tiny）」を選ぶか、PC の Chrome でお使いください。');
+  } else if (!SR && !TEST_MODE) {
     msg($('setupMsg'), 'warn', 'このブラウザは Chrome の音声認識に対応していないため、ブラウザ内 Whisper で動作します（PC の Chrome / Edge 推奨）。');
   }
   refreshNames();
