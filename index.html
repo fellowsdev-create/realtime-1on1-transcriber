@@ -127,6 +127,9 @@
     <ul class="ts" id="ts"></ul>
     <div class="interim" id="interim"></div>
     <div id="runMsg"></div>
+    <details style="margin-top:10px"><summary class="hint">動作ログ（うまく動かないときは、ここを開いて画面を送ってください）</summary>
+      <pre id="log" style="font-size:11px;white-space:pre-wrap;max-height:220px;overflow:auto;background:#f6f7f9;padding:8px;border-radius:6px;margin:6px 0 0"></pre>
+    </details>
   </section>
 </main>
 
@@ -396,7 +399,18 @@
   function esc(s) {
     return String(s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; });
   }
-  function msg(el, kind, text) { el.innerHTML = text ? '<div class="msg ' + kind + '">' + esc(text) + '</div>' : ''; }
+  var logLines = [];
+  function log(t) {
+    var d = new Date(), ts = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') + ':' + String(d.getSeconds()).padStart(2, '0');
+    logLines.push(ts + ' ' + t);
+    if (logLines.length > 200) logLines.shift();
+    var el = document.getElementById('log');
+    if (el) el.textContent = logLines.join('\n');
+  }
+  window.addEventListener('error', function (e) { log('エラー: ' + (e.message || e)); });
+  window.addEventListener('unhandledrejection', function (e) { log('エラー: ' + ((e.reason && e.reason.message) || e.reason)); });
+  function msg(el, kind, text) {
+    if (text && (kind === 'err' || kind === 'warn')) log('[' + kind + '] ' + text); el.innerHTML = text ? '<div class="msg ' + kind + '">' + esc(text) + '</div>' : ''; }
   function names() { return { A: $('nameA').value.trim() || '面談者', B: $('nameB').value.trim() || '相手' }; }
 
   /* ---------- 状態 ---------- */
@@ -511,12 +525,21 @@
   })();
 
   /* ---------- マイク入力と解析 ---------- */
+  var gestureCtx = null;
+  function primeAudioContext() {
+    try {
+      var Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!gestureCtx && Ctx) { gestureCtx = new Ctx(); if (gestureCtx.resume) gestureCtx.resume(); }
+    } catch (e) { gestureCtx = null; }
+  }
   function startAudio(keepAudio, onSegment) {
     return navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
       .then(function (stream) {
         var Ctx = window.AudioContext || window.webkitAudioContext;
-        var ctx = new Ctx();
+        var ctx = gestureCtx || new Ctx();   // iPhone はボタン操作の中で作った AudioContext でないと音が流れない
+        gestureCtx = null;
         if (ctx.state === 'suspended' && ctx.resume) ctx.resume();
+        log('マイク開始（' + ctx.sampleRate + 'Hz, ' + ctx.state + '）');
         var src = ctx.createMediaStreamSource(stream);
         var proc = ctx.createScriptProcessor(4096, 1, 1);
         var analyzer = new RT.Analyzer({ keepAudio: keepAudio, onSegment: onSegment });
@@ -564,13 +587,22 @@
   var isEdge = /Edg\//.test(navigator.userAgent);
   function ChromeEngine(local) {
     var self = this, rec = null, alive = false, gen = 0, phraseStart = {}, fails = 0, retryTimer = null;
+    var ios = isIOS(), pending = null, stallTimer = null;   // iPhone は確定結果が出にくいため、途中結果を確定扱いにする
+    function commitPending() {
+      clearTimeout(stallTimer);
+      if (!pending || !pending.text) { pending = null; return; }
+      var d = decideSpeaker(pending.t0 - 0.3, now());
+      addRow(pending.t0, pending.text, d.speaker, d.auto);
+      pending = null;
+      $('interim').textContent = '';
+    }
     this.label = local ? 'Chrome 端末内' : (isEdge ? 'ブラウザの音声認識（Microsoft送信）' : (/iPhone|iPad|iPod|Macintosh/.test(navigator.userAgent) && !/Chrome|CriOS/.test(navigator.userAgent) ? 'ブラウザの音声認識（Apple送信）' : 'Chrome 音声認識（Google送信）'));
     this.local = local;
     function make() {
       var myGen = ++gen;
       rec = new SR();
       rec.lang = 'ja-JP';
-      rec.continuous = true;
+      rec.continuous = !ios;   // iPhone の Safari は連続モードが不安定なため、1発話ごとに区切って再開する
       rec.interimResults = true;
       if (local) {
         if ('processLocally' in rec) rec.processLocally = true;
@@ -587,6 +619,7 @@
           var res = ev.results[i], text = res[0].transcript.trim();
           if (phraseStart[i] === undefined) phraseStart[i] = Math.max(0, now() - 1.5);
           if (res.isFinal) {
+            pending = null; clearTimeout(stallTimer);
             if (text) {
               var t0 = phraseStart[i], d = decideSpeaker(t0 - 0.3, now());
               addRow(t0, text, d.speaker, d.auto);
@@ -594,12 +627,21 @@
             delete phraseStart[i];
           } else {
             interim += text;
+            if (!pending) pending = { t0: phraseStart[i], text: '' };
           }
+        }
+        if (interim && pending) {
+          pending.text = interim;
+          // 途中結果が2.5秒変わらなければ区切る（iPhone で確定が来ない場合の対策）
+          clearTimeout(stallTimer);
+          stallTimer = setTimeout(function () { if (myGen === gen) { log('途中結果で区切り'); try { rec.stop(); } catch (e) { commitPending(); } } }, 2500);
         }
         $('interim').textContent = interim ? '（認識中）' + interim : '';
       };
+      rec.onstart = function () { if (myGen === gen) log('音声認識 開始'); };
       rec.onerror = function (ev) {
         if (myGen !== gen) return;
+        log('音声認識エラー: ' + ev.error + (ev.message ? '（' + ev.message + '）' : ''));
         if (ev.error === 'no-speech' || ev.error === 'aborted') return;
         fails++;
         if (ev.error === 'audio-capture' && audio) {
@@ -610,7 +652,12 @@
           fails = 0;
           return;
         }
-        if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') { alive = false; fail('マイクまたは音声認識の利用が許可されていません。'); return; }
+        if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
+          alive = false;
+          fail(ios ? 'マイクまたは音声認識が許可されていません。iPhone の「設定」→「一般」→「キーボード」で「音声入力」をオンにし、「設定」→「Safari」→「マイク」を「確認」か「許可」にしてから、ページを開き直してください。'
+                   : 'マイクまたは音声認識の利用が許可されていません。');
+          return;
+        }
         if (ev.error === 'language-not-supported') {
           alive = false;
           fail(local ? 'この端末では日本語の端末内音声認識が使えません。方式を変更してください。' : 'このブラウザでは日本語の音声認識が使えません。');
@@ -621,23 +668,31 @@
       };
       rec.onend = function () {
         if (myGen !== gen) return;
+        commitPending();   // 確定せずに終わった途中結果を残す
         phraseStart = {};
         if (!(alive && running && !paused)) return;
         if (fails >= 6) { alive = false; fail('音声認識が繰り返し停止したため終了しました。方式を変更するか、再度開始してください。'); return; }
         // 失敗が続くときは間隔を空けて再開（0, 1, 2, 4, 8秒…）
-        var wait = fails ? Math.min(16000, 500 * Math.pow(2, fails)) : 0;
+        var wait = fails ? Math.min(16000, 500 * Math.pow(2, fails)) : (ios ? 150 : 0);
         retryTimer = setTimeout(function () {
           if (myGen !== gen || !alive) return;
-          try { rec.start(); } catch (e) { fails++; }
+          try { rec.start(); } catch (e) { fails++; log('再開失敗: ' + e.message); }
         }, wait);
       };
     }
-    function halt() { alive = false; gen++; clearTimeout(retryTimer); try { if (rec) rec.stop(); } catch (e) {} }
+    function halt() { commitPending(); alive = false; gen++; clearTimeout(retryTimer); try { if (rec) rec.stop(); } catch (e) {} }
     this.start = function () { alive = true; fails = 0; make(); rec.start(); return Promise.resolve(); };
     this.pause = function () { halt(); };
     this.resume = function () { alive = true; fails = 0; make(); try { rec.start(); } catch (e) {} };
     this.stop = function () { halt(); $('interim').textContent = ''; return Promise.resolve(); };
-    this.needsAudioCapture = function () { return $('spkMode').value === 'auto'; };
+    this.needsAudioCapture = function () {
+      if (ios && $('spkMode').value === 'auto') {
+        // iPhone では音声認識とマイク解析を同時に使えないため、話者は手動で切り替える
+        $('spkMode').value = 'manual';
+        msg($('runMsg'), 'warn', 'iPhone ではこの方式と話者の自動判定を同時に使えないため、話者は下のボタンで切り替えてください（後から行ごとに修正もできます）。');
+      }
+      return $('spkMode').value === 'auto';
+    };
     this.onSegment = null;
     return self;
   }
@@ -666,7 +721,7 @@
           if (!webgpu) throw e;
           return T.pipeline('automatic-speech-recognition', 'Xenova/whisper-' + size, { device: 'wasm', dtype: 'q8', progress_callback: opts.progress_callback });
         });
-      }).then(function (p) { asr = asrCache[size] = p; setStatus(''); });
+      }).then(function (p) { asr = asrCache[size] = p; setStatus(''); log('Whisper ' + size + ' 読み込み完了'); });
     };
     this.onSegment = function (seg) {
       queue.push(seg);
@@ -687,6 +742,7 @@
         }
       }).catch(function (e) {
         msg($('runMsg'), 'warn', '一部の音声を文字起こしできませんでした：' + (e && e.message || e));
+        log('Whisper エラー: ' + (e && e.message || e));
       }).then(function () {
         busy = false; $('interim').textContent = '';
         pump();
@@ -787,6 +843,8 @@
 
   $('startBtn').addEventListener('click', function () {
     if (running || calibrating) return;
+    primeAudioContext();
+    log('開始：方式=' + $('engine').value + '／話者判定=' + $('spkMode').value + '／' + navigator.userAgent.replace(/^Mozilla\/5\.0 /, '').slice(0, 90));
     msg($('setupMsg'), '', ''); msg($('runMsg'), '', '');
     $('startBtn').disabled = true;
     $('restoreBox').classList.add('hidden');
@@ -875,6 +933,7 @@
   function calibrate(sp) {
     if (running || calibrating) return;
     calibrating = true; $('startBtn').disabled = true;
+    primeAudioContext();
     var btn = $(sp === 'A' ? 'calA' : 'calB'), out = $(sp === 'A' ? 'calAval' : 'calBval');
     btn.disabled = true; out.textContent = '話してください… 5';
     var savedBase = elapsedBase;
