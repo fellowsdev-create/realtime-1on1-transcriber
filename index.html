@@ -90,7 +90,8 @@
       <div>
         <label class="f" for="spkMode">話者の判定</label>
         <select id="spkMode">
-          <option value="auto">自動（声の高さで判定）＋手動で修正</option>
+          <option value="auto">自動（声の高さ→使えない時は会話の内容で推定）</option>
+          <option value="content">自動（会話の内容だけで推定）</option>
           <option value="manual">手動（下のボタン／スペースキーで切替）</option>
         </select>
       </div>
@@ -374,6 +375,23 @@
     return false;
   };
 
+  /** 質問らしい発話か（句読点がない音声認識結果も考慮） */
+  RT.isQuestion = function (text) {
+    var t = String(text || '').trim().replace(/[。．.、\s]+$/, '');
+    return /[?？]$/.test(t) ||
+      /(ですか|ますか|でしょうか|ませんか|ましたか|でしたか|かな|かね|どうですか|どうでした|いかがですか|いかがでした|教えてください|教えて|聞かせてください|ありますか|どう思いますか|どうしたい|どうしますか)$/.test(t);
+  };
+  /**
+   * 会話の流れから話者を推定（声の高さが使えないとき用）。
+   * 質問 → 面談者(A)、質問の直後 → 相手(B)、それ以外 → 直前と同じ人が続けて話していると見なす。
+   */
+  RT.guessByContent = function (text, prev) {
+    if (RT.isQuestion(text)) return 'A';
+    if (!prev) return 'A';
+    if (RT.isQuestion(prev.text)) return prev.speaker === 'A' ? 'B' : 'A';
+    return prev.speaker;
+  };
+
   RT.toText = function (rows, names) {
     return rows.map(function (r) { return '[' + RT.fmt(r.t) + '] ' + names[r.speaker] + '：' + r.text; }).join('\n');
   };
@@ -440,12 +458,13 @@
     $('spkA').classList.toggle('on', sp === 'A');
     $('spkB').classList.toggle('on', sp === 'B');
   }
-  $('spkA').addEventListener('click', function () { setManual('A'); });
-  $('spkB').addEventListener('click', function () { setManual('B'); });
+  $('spkA').addEventListener('click', function () { setManual('A'); manualPressed = running; });
+  $('spkB').addEventListener('click', function () { setManual('B'); manualPressed = running; });
   document.addEventListener('keydown', function (e) {
     if (e.code === 'Space' && running && !/INPUT|SELECT|TEXTAREA/.test(e.target.tagName) && !e.target.isContentEditable) {
       e.preventDefault();
       setManual(manualSpeaker === 'A' ? 'B' : 'A');
+      manualPressed = true;
     }
   });
   $('engine').addEventListener('change', function () {
@@ -488,14 +507,31 @@
     if (t) { rows[+t.getAttribute('data-i')].text = t.textContent; saveDraft(); }
   });
 
-  /** 話者を決める（自動判定 → 判定できなければ手動の選択） */
-  function decideSpeaker(t0, t1) {
-    if ($('spkMode').value !== 'auto' || !analyzerRef) return { speaker: manualSpeaker, auto: false };
-    var hz = analyzerRef.pitchBetween(t0, t1);
-    var c = spk.classify(hz);
-    if (!c.speaker) return { speaker: manualSpeaker, auto: false };
-    setManual(c.speaker);
-    return { speaker: c.speaker, auto: true };
+  /**
+   * 話者を決める。
+   * 1) 直前にボタンで話者を指定していればそれを優先
+   * 2) 声の高さで判定（自動モードでマイク解析が使えるとき）
+   * 3) 会話の内容で推定（声の高さが使えないとき）
+   */
+  var manualPressed = false, pitchMiss = 0, contentNoticeShown = false;
+  function decideSpeaker(t0, t1, text) {
+    var mode = $('spkMode').value;
+    if (mode === 'manual') return { speaker: manualSpeaker, auto: false };
+    if (manualPressed) { manualPressed = false; return { speaker: manualSpeaker, auto: false }; }
+    if (mode === 'auto' && analyzerRef) {
+      var c = spk.classify(analyzerRef.pitchBetween(t0, t1));
+      if (c.speaker) { pitchMiss = 0; setManual(c.speaker); return { speaker: c.speaker, auto: true }; }
+      if (++pitchMiss === 3) log('声の高さを取得できないため、会話の内容で推定します');
+    }
+    if (text === undefined) return { speaker: manualSpeaker, auto: false };
+    var prev = rows.length ? rows[rows.length - 1] : null;
+    var sp = RT.guessByContent(text, prev);
+    if (!contentNoticeShown && mode === 'auto' && (!analyzerRef || pitchMiss >= 3)) {
+      contentNoticeShown = true;
+      msg($('runMsg'), 'warn', 'この端末では声の高さを使えないため、会話の内容（質問か返答か）で話者を推定しています。違うときは下のボタンを押すか、後で話者名をタップして直してください。');
+    }
+    setManual(sp);
+    return { speaker: sp, auto: true };
   }
 
   /* ---------- 下書きの自動保存（この端末のブラウザ内のみ） ---------- */
@@ -591,7 +627,7 @@
     function commitPending() {
       clearTimeout(stallTimer);
       if (!pending || !pending.text) { pending = null; return; }
-      var d = decideSpeaker(pending.t0 - 0.3, now());
+      var d = decideSpeaker(pending.t0 - 0.3, now(), pending.text);
       addRow(pending.t0, pending.text, d.speaker, d.auto);
       pending = null;
       $('interim').textContent = '';
@@ -621,7 +657,7 @@
           if (res.isFinal) {
             pending = null; clearTimeout(stallTimer);
             if (text) {
-              var t0 = phraseStart[i], d = decideSpeaker(t0 - 0.3, now());
+              var t0 = phraseStart[i], d = decideSpeaker(t0 - 0.3, now(), text);
               addRow(t0, text, d.speaker, d.auto);
             }
             delete phraseStart[i];
@@ -647,8 +683,8 @@
         if (ev.error === 'audio-capture' && audio) {
           // スマホではマイクを同時に使えない場合がある → 自動判定を止めて手動に
           audio.stop(); audio = null; analyzerRef = null;
-          $('spkMode').value = 'manual';
-          msg($('runMsg'), 'warn', 'この端末ではマイクを同時に使えないため、話者の自動判定を止めて手動に切り替えました。');
+          log('マイクの同時使用ができないため、声の高さの解析を停止');   // 以降は会話の内容で推定
+          $('interim').textContent = '';
           fails = 0;
           return;
         }
@@ -685,14 +721,7 @@
     this.pause = function () { halt(); };
     this.resume = function () { alive = true; fails = 0; make(); try { rec.start(); } catch (e) {} };
     this.stop = function () { halt(); $('interim').textContent = ''; return Promise.resolve(); };
-    this.needsAudioCapture = function () {
-      if (ios && $('spkMode').value === 'auto') {
-        // iPhone では音声認識とマイク解析を同時に使えないため、話者は手動で切り替える
-        $('spkMode').value = 'manual';
-        msg($('runMsg'), 'warn', 'iPhone ではこの方式と話者の自動判定を同時に使えないため、話者は下のボタンで切り替えてください（後から行ごとに修正もできます）。');
-      }
-      return $('spkMode').value === 'auto';
-    };
+    this.needsAudioCapture = function () { return $('spkMode').value === 'auto'; };
     this.onSegment = null;
     return self;
   }
@@ -737,7 +766,7 @@
       asr(seg.audio, { language: 'japanese', task: 'transcribe', chunk_length_s: 30 }).then(function (out) {
         var text = String((out && out.text) || '').trim();
         if (!RT.isHallucination(text)) {
-          var d = decideSpeaker(seg.start, seg.end);
+          var d = decideSpeaker(seg.start, seg.end, text);
           addRow(seg.start, text, d.speaker, d.auto);
         }
       }).catch(function (e) {
@@ -858,9 +887,8 @@
         ? startAudio(!!engine.keepAudio, function (seg) { if (engine.onSegment) engine.onSegment(seg); })
             .then(function (a) { audio = a; analyzerRef = a.analyzer; })
             .catch(function (e) {
-              if (engine instanceof ChromeEngine) {   // 自動判定用のマイクが使えないだけなら続行
-                $('spkMode').value = 'manual';
-                msg($('runMsg'), 'warn', '話者の自動判定を使えないため手動にしました。');
+              if (engine instanceof ChromeEngine) {   // 声の高さの解析が使えないだけなら、会話の内容で推定して続行
+                log('マイク解析を開始できないため、会話の内容で話者を推定: ' + (e && e.message || e));
                 return;
               }
               throw e;
@@ -1008,7 +1036,7 @@
   $('clearBtn').addEventListener('click', function () {
     if (running) { msg($('runMsg'), 'warn', '終了してから消去してください。'); return; }
     if (rows.length && !confirmClear()) return;
-    rows = []; elapsedBase = 0; spk = new RT.SpeakerModel(); enginesUsed = []; restoredLabel = '';
+    rows = []; elapsedBase = 0; spk = new RT.SpeakerModel(); enginesUsed = []; restoredLabel = ''; pitchMiss = 0; contentNoticeShown = false;
     $('restoreBox').classList.add('hidden');
     $('calAval').textContent = '未登録'; $('calBval').textContent = '未登録';
     render(); tick(); clearDraft();
