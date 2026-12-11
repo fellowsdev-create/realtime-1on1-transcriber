@@ -1,0 +1,949 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>1on1 リアルタイム文字起こし</title>
+<meta name="theme-color" content="#1a56db">
+<meta name="robots" content="noindex, nofollow">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1f2328; --sub:#5b6470; --line:#e3e6ea; --accent:#1a56db;
+    --a:#1a56db; --a-bg:#eaf1ff; --b:#b4372f; --b-bg:#fdeeed; --ok:#1d7a46; --warn:#a15c00; --err:#b42318; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font-family:"Hiragino Sans","Noto Sans JP","Yu Gothic UI",Meiryo,sans-serif; font-size:15px; line-height:1.6; }
+  header { background:#fff; border-bottom:1px solid var(--line); padding:12px 16px; display:flex; gap:10px; align-items:center; flex-wrap:wrap; position:sticky; top:0; z-index:5; }
+  header h1 { font-size:16px; margin:0; }
+  .badge { font-size:12px; padding:2px 8px; border-radius:10px; border:1px solid var(--line); color:var(--sub); background:#fff; }
+  .badge.local { color:var(--ok); background:#e8f5ee; border-color:#b7e0c8; }
+  .badge.cloud { color:var(--warn); background:#fff4e0; border-color:#f3d6a4; }
+  .timer { margin-left:auto; font-variant-numeric:tabular-nums; font-weight:600; }
+  main { max-width:920px; margin:0 auto; padding:14px 12px 120px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; margin-bottom:12px; }
+  .card h2 { font-size:14px; margin:0 0 10px; }
+  .grid { display:grid; grid-template-columns:repeat(2,1fr); gap:10px; }
+  @media (max-width:640px){ .grid { grid-template-columns:1fr; } }
+  label.f { display:block; font-size:12px; color:var(--sub); margin-bottom:3px; }
+  input[type=text], select { width:100%; padding:8px 10px; border:1px solid #cfd4da; border-radius:6px; font:inherit; background:#fff; }
+  button { font:inherit; border-radius:8px; padding:9px 14px; border:1px solid #cfd4da; background:#fff; cursor:pointer; }
+  button.primary { background:var(--accent); color:#fff; border-color:var(--accent); font-weight:600; }
+  button.danger { color:var(--err); border-color:#f0b4ad; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .hint { font-size:12px; color:var(--sub); }
+  .msg { padding:9px 12px; border-radius:6px; font-size:13px; margin-top:8px; }
+  .msg.err { background:#fdecea; color:var(--err); } .msg.warn { background:#fff4e0; color:var(--warn); } .msg.ok { background:#e8f5ee; color:var(--ok); }
+  details summary { cursor:pointer; font-weight:600; font-size:14px; }
+  .calib { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:6px; }
+  .ts { list-style:none; margin:0; padding:0; }
+  .ts li { display:grid; grid-template-columns:64px 92px 1fr; gap:8px; padding:7px 2px; border-bottom:1px solid var(--line); }
+  @media (max-width:640px){ .ts li { grid-template-columns:58px 1fr; } .ts li .text { grid-column:1 / span 2; } }
+  .ts .time { font-size:12px; color:var(--sub); padding-top:3px; font-variant-numeric:tabular-nums; }
+  .who { justify-self:start; border:none; padding:2px 10px; border-radius:12px; font-size:13px; font-weight:600; cursor:pointer; }
+  .who.A { background:var(--a-bg); color:var(--a); } .who.B { background:var(--b-bg); color:var(--b); }
+  .who.auto::after { content:" ･自動"; font-weight:400; font-size:11px; opacity:.7; }
+  .text { outline:none; border-radius:4px; padding:1px 4px; }
+  .text:focus { background:#fffbe6; }
+  .interim { color:var(--sub); font-style:italic; padding:8px 2px; min-height:1.6em; }
+  .dock { position:fixed; left:0; right:0; bottom:0; background:#fff; border-top:1px solid var(--line); padding:10px 12px; z-index:6; }
+  .dock .inner { max-width:920px; margin:0 auto; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .spk { flex:1; min-width:110px; padding:12px; font-weight:700; border-width:2px; }
+  .spk.A.on { background:var(--a); color:#fff; border-color:var(--a); } .spk.B.on { background:var(--b); color:#fff; border-color:var(--b); }
+  .meter { width:60px; height:8px; background:#e9ecef; border-radius:4px; overflow:hidden; }
+  .meter > div { height:100%; width:0; background:var(--ok); }
+  .hidden { display:none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>1on1 リアルタイム文字起こし</h1>
+  <span id="engineBadge" class="badge">未開始</span>
+  <span id="status" class="hint"></span>
+  <span class="timer" id="timer">00:00:00</span>
+</header>
+
+<main>
+  <div id="restoreBox" class="msg warn hidden">
+    前回の記録（保存前）が残っています。
+    <button id="restoreBtn">復元する</button> <button id="discardBtn" class="danger">破棄する</button>
+  </div>
+
+  <section class="card" id="setupCard">
+    <h2>設定</h2>
+    <div class="grid">
+      <div><label class="f" for="nameA">面談者（進行する側）</label><input type="text" id="nameA" maxlength="20" placeholder="例：山田"></div>
+      <div><label class="f" for="nameB">相手（面談を受ける側）</label><input type="text" id="nameB" maxlength="20" placeholder="例：佐藤"></div>
+      <div>
+        <label class="f" for="engine">文字起こしの方式</label>
+        <select id="engine">
+          <option value="auto">自動（端末内で処理できる方式を選択）</option>
+          <option value="chrome-local">Chrome 端末内の音声認識</option>
+          <option value="whisper-small">ブラウザ内 Whisper（small・高精度／PC向け）</option>
+          <option value="whisper-base">ブラウザ内 Whisper（base・軽量）</option>
+          <option value="chrome-cloud">Chrome 音声認識（音声を Google に送信）</option>
+        </select>
+      </div>
+      <div>
+        <label class="f" for="spkMode">話者の判定</label>
+        <select id="spkMode">
+          <option value="auto">自動（声の高さで判定）＋手動で修正</option>
+          <option value="manual">手動（下のボタン／スペースキーで切替）</option>
+        </select>
+      </div>
+    </div>
+    <div id="cloudConsent" class="msg warn hidden">
+      この方式は<strong>音声が Google のサーバー（Edge の場合は Microsoft）に送られます</strong>（会社として契約したサービスではありません）。
+      面談の録音に使ってよいか社内ルールを確認のうえ、同意する場合のみチェックしてください。<br>
+      <label><input type="checkbox" id="cloudOk"> 内容を理解し、この面談で Google 送信方式を使うことに同意を得ています</label>
+    </div>
+    <details style="margin-top:10px" id="calibBox">
+      <summary>声の登録（任意・自動判定の精度が上がります）</summary>
+      <div class="hint">開始前に、それぞれ「ボタンを押して5秒ほど普通に話す」と、声の高さを登録します。</div>
+      <div class="calib">
+        <button id="calA">面談者の声を登録</button><span id="calAval" class="hint">未登録</span>
+        <button id="calB">相手の声を登録</button><span id="calBval" class="hint">未登録</span>
+      </div>
+      <div id="calMsg"></div>
+    </details>
+    <div class="hint" style="margin-top:8px">録音・文字起こしは事前に相手の同意を取ってください。端末は2人の間に置くと精度が上がります。</div>
+    <div id="setupMsg"></div>
+  </section>
+
+  <section class="card">
+    <h2 class="row" style="justify-content:space-between">
+      <span>文字起こし</span>
+      <span class="row">
+        <button id="swapBtn" title="全行の話者を入れ替え">話者を入れ替え</button>
+        <button id="copyBtn">コピー</button>
+        <button id="saveBtn">テキスト保存</button>
+        <button id="clearBtn" class="danger">消去</button>
+      </span>
+    </h2>
+    <div class="hint">話者名をクリックするとその行の話者が切り替わります。本文はクリックして修正できます。</div>
+    <ul class="ts" id="ts"></ul>
+    <div class="interim" id="interim"></div>
+    <div id="runMsg"></div>
+  </section>
+</main>
+
+<div class="dock">
+  <div class="inner">
+    <button class="primary" id="startBtn">● 開始</button>
+    <button id="pauseBtn" disabled>一時停止</button>
+    <button id="stopBtn" disabled>終了</button>
+    <div class="meter" title="入力音量"><div id="meter"></div></div>
+    <button class="spk A on" id="spkA">面談者</button>
+    <button class="spk B" id="spkB">相手</button>
+  </div>
+</div>
+
+<script>
+/* =====================================================================
+ * ロジック（UI非依存。window.RT として公開し、テストで使用）
+ * ===================================================================== */
+(function (g) {
+  'use strict';
+  var RT = {};
+
+  RT.fmt = function (sec) {
+    sec = Math.max(0, Math.floor(sec || 0));
+    var h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
+    return (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
+  };
+
+  RT.median = function (arr) {
+    if (!arr.length) return NaN;
+    var a = arr.slice().sort(function (x, y) { return x - y; });
+    var m = a.length >> 1;
+    return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
+  };
+
+  RT.rms = function (x) {
+    var s = 0;
+    for (var i = 0; i < x.length; i++) s += x[i] * x[i];
+    return Math.sqrt(s / Math.max(1, x.length));
+  };
+
+  /** YIN 法による基本周波数（声の高さ）の推定。無声・不明なら 0 */
+  RT.estimateF0 = function (x, sr) {
+    var minLag = Math.floor(sr / 400), maxLag = Math.ceil(sr / 70);
+    var W = x.length - maxLag;
+    if (W < maxLag) return 0;
+    var d = new Float32Array(maxLag + 1), tau, j;
+    for (tau = 1; tau <= maxLag; tau++) {
+      var s = 0;
+      for (j = 0; j < W; j++) { var df = x[j] - x[j + tau]; s += df * df; }
+      d[tau] = s;
+    }
+    // 累積平均で正規化した差分関数
+    var cm = new Float32Array(maxLag + 1), run = 0;
+    cm[0] = 1;
+    for (tau = 1; tau <= maxLag; tau++) { run += d[tau]; cm[tau] = run > 0 ? d[tau] * tau / run : 1; }
+    var best = -1;
+    for (tau = minLag; tau <= maxLag; tau++) {
+      if (cm[tau] < 0.15) {
+        while (tau + 1 <= maxLag && cm[tau + 1] < cm[tau]) tau++;
+        best = tau; break;
+      }
+    }
+    if (best < 0) {
+      var mv = 1;
+      for (tau = minLag; tau <= maxLag; tau++) if (cm[tau] < mv) { mv = cm[tau]; best = tau; }
+      if (mv > 0.3) return 0;
+    }
+    // 放物線補間で精度を上げる
+    var t = best;
+    if (t > minLag && t < maxLag) {
+      var a0 = cm[t - 1], a1 = cm[t], a2 = cm[t + 1], den = a0 - 2 * a1 + a2;
+      if (den !== 0) t = t + 0.5 * (a0 - a2) / den;
+    }
+    return sr / t;
+  };
+
+  /** 入力サンプルを 16kHz に間引く */
+  RT.downsample = function (x, fromRate, toRate) {
+    if (fromRate === toRate) return new Float32Array(x);
+    var ratio = fromRate / toRate, n = Math.floor(x.length / ratio), out = new Float32Array(n);
+    for (var i = 0; i < n; i++) {
+      var s = Math.floor(i * ratio), e = Math.min(x.length, Math.floor((i + 1) * ratio)), acc = 0;
+      for (var j = s; j < e; j++) acc += x[j];
+      out[i] = acc / Math.max(1, e - s);
+    }
+    return out;
+  };
+
+  /**
+   * 音声の特徴（時刻・音量・声の高さ）を記録し、発話区間を切り出す。
+   * feed(samples16k, t0) を呼ぶと、区切りがついた発話を onSegment({start, end, audio}) で返す。
+   */
+  RT.Analyzer = function (opts) {
+    opts = opts || {};
+    this.sr = 16000;
+    this.frame = 800;            // 50ms（70Hz の声も2周期以上入る長さ）
+    this.hop = 320;              // 20ms
+    this.silenceEnd = opts.silenceEnd || 0.7;
+    this.maxSeg = opts.maxSeg || 12;
+    this.minSeg = opts.minSeg || 0.4;
+    this.preRoll = 0.3;
+    this.onSegment = opts.onSegment || function () {};
+    this.keepAudio = !!opts.keepAudio;
+    this.feats = [];             // {t, rms, f0}
+    this.buf = new Float32Array(0);
+    this.bufT0 = 0;              // buf[0] の時刻
+    this.noise = 0.003;
+    this.rmsHist = [];           // 直近約3秒の音量（雑音レベルの推定用）
+    this.inSpeech = false;
+    this.segStart = 0;
+    this.lastVoice = 0;
+    this.audioChunks = [];       // 発話中の音声（Whisper 用）
+    this.ring = [];              // 発話前の音声（プリロール用）
+  };
+  RT.Analyzer.prototype.feed = function (x, t0) {
+    // 呼び出しのたびに外部の時刻へ合わせ直す（長時間でのずれ防止）
+    this.bufT0 = t0 - this.buf.length / this.sr;
+    var nb = new Float32Array(this.buf.length + x.length);
+    nb.set(this.buf); nb.set(x, this.buf.length);
+    this.buf = nb;
+    while (this.buf.length >= this.frame) {
+      var fr = this.buf.subarray(0, this.frame);
+      var t = this.bufT0 + this.frame / 2 / this.sr;
+      var r = RT.rms(fr);
+      // 雑音レベル＝直近約3秒の音量の下位10%（常に雑音がある環境でも追従する）
+      this.rmsHist.push(r);
+      if (this.rmsHist.length > 150) this.rmsHist.shift();
+      if (this.rmsHist.length >= 25) {
+        var sorted = this.rmsHist.slice().sort(function (p, q) { return p - q; });
+        this.noise = sorted[Math.floor(sorted.length * 0.1)];
+      }
+      var thr = Math.max(this.noise * 3, 0.008);
+      var voiced = r > thr;
+      var f0 = voiced ? RT.estimateF0(fr, this.sr) : 0;
+      this.feats.push({ t: t, rms: r, f0: f0 });
+      if (this.feats.length > 50 * 60 * 5) this.feats.splice(0, 50 * 60);   // 5分分だけ保持
+      this._vad(voiced, t, this.buf.subarray(0, this.hop));
+      this.buf = this.buf.slice(this.hop);
+      this.bufT0 += this.hop / this.sr;
+    }
+  };
+  RT.Analyzer.prototype._vad = function (voiced, t, hopSamples) {
+    if (this.keepAudio) {
+      if (this.inSpeech) this.audioChunks.push(new Float32Array(hopSamples));
+      else {
+        this.ring.push(new Float32Array(hopSamples));
+        if (this.ring.length > Math.round(this.preRoll * this.sr / this.hop)) this.ring.shift();
+      }
+    }
+    if (voiced) {
+      this.lastVoice = t;
+      if (!this.inSpeech) {
+        this.inSpeech = true;
+        this.segStart = t - this.preRoll;
+        if (this.keepAudio) { this.audioChunks = this.ring.slice(); this.ring = []; }
+      }
+    }
+    if (this.inSpeech) {
+      var tooLong = t - this.segStart >= this.maxSeg;
+      if (t - this.lastVoice >= this.silenceEnd || tooLong) this._close(tooLong ? t : this.lastVoice + 0.15);
+    }
+  };
+  RT.Analyzer.prototype._close = function (end) {
+    var start = Math.max(0, this.segStart);
+    this.inSpeech = false;
+    var audio = null;
+    if (this.keepAudio) {
+      var len = 0, i;
+      for (i = 0; i < this.audioChunks.length; i++) len += this.audioChunks[i].length;
+      audio = new Float32Array(len);
+      for (var o = 0, k = 0; k < this.audioChunks.length; k++) { audio.set(this.audioChunks[k], o); o += this.audioChunks[k].length; }
+      this.audioChunks = [];
+    }
+    if (end - start >= this.minSeg) this.onSegment({ start: start, end: end, audio: audio });
+  };
+  RT.Analyzer.prototype.flush = function () {
+    if (this.inSpeech) this._close(this.lastVoice + 0.15);
+  };
+  /** 指定時間帯の声の高さの中央値（有声フレームが少なければ NaN） */
+  RT.Analyzer.prototype.pitchBetween = function (t0, t1) {
+    var v = [];
+    for (var i = this.feats.length - 1; i >= 0; i--) {
+      var f = this.feats[i];
+      if (f.t < t0) break;
+      if (f.t <= t1 && f.f0 > 0) v.push(f.f0);
+    }
+    return v.length >= 8 ? RT.median(v) : NaN;
+  };
+
+  /**
+   * 声の高さによる話者判定（2人）。
+   * 登録済みならそれぞれの登録値に近い方。未登録なら最初の発話を面談者として、離れた声を相手として学習。
+   */
+  RT.SpeakerModel = function () {
+    this.ref = { A: NaN, B: NaN };   // 登録値（Hz）
+    this.mean = { A: NaN, B: NaN };  // 学習中の平均（log Hz）
+    this.n = { A: 0, B: 0 };
+  };
+  RT.SpeakerModel.prototype.setRef = function (sp, hz) {
+    this.ref[sp] = hz;
+    this.mean[sp] = Math.log(hz);
+    this.n[sp] = 5;
+  };
+  /** 登録された2人の声の高さが近すぎて区別できないか */
+  RT.SpeakerModel.prototype.tooClose = function () {
+    var a = this.mean.A, b = this.mean.B;
+    return !isNaN(a) && !isNaN(b) && Math.abs(a - b) < 0.08;
+  };
+  /** @return {{speaker:'A'|'B'|null, confident:boolean}} */
+  RT.SpeakerModel.prototype.classify = function (hz) {
+    if (!(hz > 0)) return { speaker: null, confident: false };
+    var x = Math.log(hz), a = this.mean.A, b = this.mean.B, sp;
+    if (isNaN(a) && isNaN(b)) { sp = 'A'; }
+    else if (isNaN(b)) { sp = Math.abs(x - a) > 0.12 ? 'B' : 'A'; }
+    else if (isNaN(a)) { sp = Math.abs(x - b) > 0.12 ? 'A' : 'B'; }
+    else { sp = Math.abs(x - a) <= Math.abs(x - b) ? 'A' : 'B'; }
+    var confident = true;
+    if (!isNaN(a) && !isNaN(b)) {
+      var da = Math.abs(x - a), db = Math.abs(x - b);
+      confident = !this.tooClose() && Math.abs(da - db) > 0.03;
+    }
+    if (confident) this.learn(sp, hz);
+    return { speaker: sp, confident: confident };
+  };
+  RT.SpeakerModel.prototype.learn = function (sp, hz) {
+    var x = Math.log(hz);
+    if (isNaN(this.mean[sp])) { this.mean[sp] = x; this.n[sp] = 1; return; }
+    var w = 1 / Math.min(20, this.n[sp] + 1);
+    this.mean[sp] = this.mean[sp] * (1 - w) + x * w;
+    this.n[sp]++;
+  };
+
+  /** Whisper がよく出す、無音時の定型文（幻覚）を除外 */
+  RT.isHallucination = function (text) {
+    var t = String(text || '').replace(/[\s。、！!？?…・「」]/g, '');
+    if (!t) return true;
+    var bad = ['ご視聴ありがとうございました', 'ご視聴ありがとうございます', 'チャンネル登録', 'チャンネル登録お願いします',
+      '字幕', 'Thankyouforwatching', 'ん'];
+    for (var i = 0; i < bad.length; i++) if (t === bad[i]) return true;
+    if (/^(.{1,4})\1{7,}$/.test(t)) return true;  // 同じ短い語の極端な繰り返し（8回以上）
+    return false;
+  };
+
+  RT.toText = function (rows, names) {
+    return rows.map(function (r) { return '[' + RT.fmt(r.t) + '] ' + names[r.speaker] + '：' + r.text; }).join('\n');
+  };
+
+  RT.safeName = function (s) {
+    return String(s).replace(/[\\\/:*?"<>|&#'()（）\s]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 80) || 'record';
+  };
+
+  g.RT = RT;
+})(window);
+
+/* =====================================================================
+ * 画面と音声処理
+ * ===================================================================== */
+(function () {
+  'use strict';
+  var RT = window.RT;
+  var $ = function (id) { return document.getElementById(id); };
+  var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  var TEST_MODE = /[?&]engine=mock\b/.test(location.search);   // 自動テスト用（音声認識の代わりに固定文）
+  var STORE_KEY = 'rt1on1_draft_v1';
+
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; });
+  }
+  function msg(el, kind, text) { el.innerHTML = text ? '<div class="msg ' + kind + '">' + esc(text) + '</div>' : ''; }
+  function names() { return { A: $('nameA').value.trim() || '面談者', B: $('nameB').value.trim() || '相手' }; }
+
+  /* ---------- 状態 ---------- */
+  var rows = [];             // {t, speaker, text, auto}
+  var running = false, paused = false, accepting = false, calibrating = false;
+  var enginesUsed = [];      // この記録で使った方式（保存テキストに記載）
+  var elapsedBase = 0, runStartedAt = 0;   // 一時停止を除いた経過時間
+  var manualSpeaker = 'A';
+  var spk = new RT.SpeakerModel();
+  var engine = null;         // 現在のエンジン
+  var audio = null;          // マイク入力
+  var analyzerRef = null;    // 話者判定に使う解析結果（終了後の残り処理でも使う）
+  var wakeLock = null;
+
+  function now() { return running && !paused && accepting ? elapsedBase + (performance.now() - runStartedAt) / 1000 : elapsedBase; }
+
+  /* ---------- 名前・ボタン ---------- */
+  function refreshNames() {
+    var n = names();
+    $('spkA').textContent = n.A; $('spkB').textContent = n.B;
+    render();
+  }
+  $('nameA').addEventListener('input', refreshNames);
+  $('nameB').addEventListener('input', refreshNames);
+  function setManual(sp) {
+    manualSpeaker = sp;
+    $('spkA').classList.toggle('on', sp === 'A');
+    $('spkB').classList.toggle('on', sp === 'B');
+  }
+  $('spkA').addEventListener('click', function () { setManual('A'); });
+  $('spkB').addEventListener('click', function () { setManual('B'); });
+  document.addEventListener('keydown', function (e) {
+    if (e.code === 'Space' && running && !/INPUT|SELECT|TEXTAREA/.test(e.target.tagName) && !e.target.isContentEditable) {
+      e.preventDefault();
+      setManual(manualSpeaker === 'A' ? 'B' : 'A');
+    }
+  });
+  $('engine').addEventListener('change', function () {
+    $('cloudConsent').classList.toggle('hidden', this.value !== 'chrome-cloud');
+  });
+
+  /* ---------- 表示 ---------- */
+  function render() {
+    var n = names();
+    $('ts').innerHTML = rows.map(function (r, i) {
+      r.speaker = r.speaker === 'B' ? 'B' : 'A';
+      return '<li><span class="time">' + RT.fmt(r.t) + '</span>' +
+        '<button class="who ' + r.speaker + (r.auto ? ' auto' : '') + '" data-i="' + i + '" title="クリックで話者を切替">' + esc(n[r.speaker]) + '</button>' +
+        '<span class="text" contenteditable="true" data-i="' + i + '">' + esc(r.text) + '</span></li>';
+    }).join('');
+  }
+  function addRow(t, text, speaker, auto) {
+    rows.push({ t: t, speaker: speaker, text: text, auto: !!auto });
+    var n = names(), li = document.createElement('li'), i = rows.length - 1;
+    li.innerHTML = '<span class="time">' + RT.fmt(t) + '</span>' +
+      '<button class="who ' + speaker + (auto ? ' auto' : '') + '" data-i="' + i + '" title="クリックで話者を切替">' + esc(n[speaker]) + '</button>' +
+      '<span class="text" contenteditable="true" data-i="' + i + '">' + esc(text) + '</span>';
+    $('ts').appendChild(li);
+    var nearBottom = window.innerHeight + window.scrollY >= document.body.scrollHeight - 200;
+    if (nearBottom) li.scrollIntoView({ block: 'end' });
+    saveDraft();
+  }
+  $('ts').addEventListener('click', function (e) {
+    var b = e.target.closest('button.who');
+    if (!b) return;
+    var r = rows[+b.getAttribute('data-i')];
+    r.speaker = r.speaker === 'A' ? 'B' : 'A';
+    r.auto = false;
+    b.className = 'who ' + r.speaker;
+    b.textContent = names()[r.speaker];
+    saveDraft();
+  });
+  $('ts').addEventListener('input', function (e) {
+    var t = e.target.closest('.text');
+    if (t) { rows[+t.getAttribute('data-i')].text = t.textContent; saveDraft(); }
+  });
+
+  /** 話者を決める（自動判定 → 判定できなければ手動の選択） */
+  function decideSpeaker(t0, t1) {
+    if ($('spkMode').value !== 'auto' || !analyzerRef) return { speaker: manualSpeaker, auto: false };
+    var hz = analyzerRef.pitchBetween(t0, t1);
+    var c = spk.classify(hz);
+    if (!c.speaker) return { speaker: manualSpeaker, auto: false };
+    setManual(c.speaker);
+    return { speaker: c.speaker, auto: true };
+  }
+
+  /* ---------- 下書きの自動保存（この端末のブラウザ内のみ） ---------- */
+  function saveDraft() {
+    try { localStorage.setItem(STORE_KEY, JSON.stringify({ rows: rows, names: names(), engine: engineLabel(), saved: Date.now() })); } catch (e) {}
+  }
+  var restoredLabel = '';
+  function engineLabel() { return enginesUsed.length ? enginesUsed.join('、') : restoredLabel; }
+  function clearDraft() { try { localStorage.removeItem(STORE_KEY); } catch (e) {} }
+  (function checkDraft() {
+    var d = null;
+    try { d = JSON.parse(localStorage.getItem(STORE_KEY) || 'null'); } catch (e) {}
+    if (!d || !d.rows || !d.rows.length) return;
+    if (!d.saved || Date.now() - d.saved > 24 * 3600 * 1000) { clearDraft(); return; }   // 24時間を過ぎた下書きは削除
+    $('restoreBox').classList.remove('hidden');
+    $('restoreBtn').onclick = function () {
+      if (running) return;
+      rows = d.rows.map(function (r) { return { t: Number(r.t) || 0, speaker: r.speaker === 'B' ? 'B' : 'A', text: String(r.text || ''), auto: !!r.auto }; });
+      $('nameA').value = String(d.names.A || ''); $('nameB').value = String(d.names.B || '');
+      restoredLabel = d.engine || ''; enginesUsed = restoredLabel ? String(restoredLabel).split('、') : [];
+      d = null;
+      elapsedBase = rows.length ? rows[rows.length - 1].t + 1 : 0;
+      $('timer').textContent = RT.fmt(elapsedBase);
+      refreshNames(); $('restoreBox').classList.add('hidden');
+    };
+    $('discardBtn').onclick = function () { clearDraft(); d = null; $('restoreBox').classList.add('hidden'); };
+  })();
+
+  /* ---------- マイク入力と解析 ---------- */
+  function startAudio(keepAudio, onSegment) {
+    return navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
+      .then(function (stream) {
+        var Ctx = window.AudioContext || window.webkitAudioContext;
+        var ctx = new Ctx();
+        if (ctx.state === 'suspended' && ctx.resume) ctx.resume();
+        var src = ctx.createMediaStreamSource(stream);
+        var proc = ctx.createScriptProcessor(4096, 1, 1);
+        var analyzer = new RT.Analyzer({ keepAudio: keepAudio, onSegment: onSegment });
+        var meterEl = $('meter');
+        proc.onaudioprocess = function (ev) {
+          if (!running || paused || !accepting) return;
+          var x = ev.inputBuffer.getChannelData(0);
+          var y = RT.downsample(x, ctx.sampleRate, 16000);
+          analyzer.feed(y, now() - y.length / 16000);
+          meterEl.style.width = Math.min(100, RT.rms(x) * 400) + '%';
+        };
+        src.connect(proc);
+        var mute = ctx.createGain(); mute.gain.value = 0;   // 出力は無音（ハウリング防止）
+        proc.connect(mute); mute.connect(ctx.destination);
+        return { stream: stream, ctx: ctx, proc: proc, analyzer: analyzer,
+          stop: function () {
+            try { proc.disconnect(); src.disconnect(); } catch (e) {}
+            stream.getTracks().forEach(function (t) { t.stop(); });
+            ctx.close();
+            meterEl.style.width = '0';
+          } };
+      });
+  }
+
+  /* ---------- エンジン：Chrome 音声認識（端末内／Google送信） ---------- */
+  function chromeLocalSupported() {
+    return !!SR && ('processLocally' in SR.prototype || 'mode' in SR.prototype);
+  }
+  function chromeLocalAvailability() {
+    if (!chromeLocalSupported()) return Promise.resolve('unavailable');
+    try {
+      if (typeof SR.available === 'function') return Promise.resolve(SR.available({ langs: ['ja-JP'], processLocally: true })).catch(function () { return 'unavailable'; });
+      if (typeof SR.availableOnDevice === 'function') return Promise.resolve(SR.availableOnDevice('ja-JP')).catch(function () { return 'unavailable'; });
+    } catch (e) {}
+    return Promise.resolve('unavailable');
+  }
+  function chromeLocalInstall() {
+    try {
+      if (typeof SR.install === 'function') return Promise.resolve(SR.install({ langs: ['ja-JP'], processLocally: true }));
+      if (typeof SR.installOnDevice === 'function') return Promise.resolve(SR.installOnDevice('ja-JP'));
+    } catch (e) { return Promise.resolve(false); }
+    return Promise.resolve(false);
+  }
+
+  var isEdge = /Edg\//.test(navigator.userAgent);
+  function ChromeEngine(local) {
+    var self = this, rec = null, alive = false, gen = 0, phraseStart = {}, fails = 0, retryTimer = null;
+    this.label = local ? 'Chrome 端末内' : (isEdge ? 'ブラウザの音声認識（クラウド送信）' : 'Chrome 音声認識（Google送信）');
+    this.local = local;
+    function make() {
+      var myGen = ++gen;
+      rec = new SR();
+      rec.lang = 'ja-JP';
+      rec.continuous = true;
+      rec.interimResults = true;
+      if (local) {
+        if ('processLocally' in rec) rec.processLocally = true;
+        else rec.mode = 'ondevice-only';
+        // 端末内処理の設定が反映されたか確認（反映されない場合はクラウドに送られる恐れがあるため使わない）
+        var okLocal = ('processLocally' in rec) ? rec.processLocally === true : rec.mode === 'ondevice-only';
+        if (!okLocal) throw new Error('このブラウザでは端末内処理を確実に設定できないため、Chrome 端末内方式は使えません。');
+      }
+      rec.onresult = function (ev) {
+        if (myGen !== gen) return;
+        fails = 0;
+        var interim = '';
+        for (var i = ev.resultIndex; i < ev.results.length; i++) {
+          var res = ev.results[i], text = res[0].transcript.trim();
+          if (phraseStart[i] === undefined) phraseStart[i] = Math.max(0, now() - 1.5);
+          if (res.isFinal) {
+            if (text) {
+              var t0 = phraseStart[i], d = decideSpeaker(t0 - 0.3, now());
+              addRow(t0, text, d.speaker, d.auto);
+            }
+            delete phraseStart[i];
+          } else {
+            interim += text;
+          }
+        }
+        $('interim').textContent = interim ? '（認識中）' + interim : '';
+      };
+      rec.onerror = function (ev) {
+        if (myGen !== gen) return;
+        if (ev.error === 'no-speech' || ev.error === 'aborted') return;
+        fails++;
+        if (ev.error === 'audio-capture' && audio) {
+          // スマホではマイクを同時に使えない場合がある → 自動判定を止めて手動に
+          audio.stop(); audio = null; analyzerRef = null;
+          $('spkMode').value = 'manual';
+          msg($('runMsg'), 'warn', 'この端末ではマイクを同時に使えないため、話者の自動判定を止めて手動に切り替えました。');
+          fails = 0;
+          return;
+        }
+        if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') { alive = false; fail('マイクまたは音声認識の利用が許可されていません。'); return; }
+        if (ev.error === 'language-not-supported') {
+          alive = false;
+          fail(local ? 'この端末では日本語の端末内音声認識が使えません。方式を変更してください。' : 'このブラウザでは日本語の音声認識が使えません。');
+          return;
+        }
+        if (ev.error === 'network') { msg($('runMsg'), 'warn', '音声認識サービスに接続できません。再接続を試みます。'); return; }
+        msg($('runMsg'), 'warn', '音声認識のエラー：' + ev.error);
+      };
+      rec.onend = function () {
+        if (myGen !== gen) return;
+        phraseStart = {};
+        if (!(alive && running && !paused)) return;
+        if (fails >= 6) { alive = false; fail('音声認識が繰り返し停止したため終了しました。方式を変更するか、再度開始してください。'); return; }
+        // 失敗が続くときは間隔を空けて再開（0, 1, 2, 4, 8秒…）
+        var wait = fails ? Math.min(16000, 500 * Math.pow(2, fails)) : 0;
+        retryTimer = setTimeout(function () {
+          if (myGen !== gen || !alive) return;
+          try { rec.start(); } catch (e) { fails++; }
+        }, wait);
+      };
+    }
+    function halt() { alive = false; gen++; clearTimeout(retryTimer); try { if (rec) rec.stop(); } catch (e) {} }
+    this.start = function () { alive = true; fails = 0; make(); rec.start(); return Promise.resolve(); };
+    this.pause = function () { halt(); };
+    this.resume = function () { alive = true; fails = 0; make(); try { rec.start(); } catch (e) {} };
+    this.stop = function () { halt(); $('interim').textContent = ''; return Promise.resolve(); };
+    this.needsAudioCapture = function () { return $('spkMode').value === 'auto'; };
+    this.onSegment = null;
+    return self;
+  }
+
+  /* ---------- エンジン：ブラウザ内 Whisper（transformers.js） ---------- */
+  var asrCache = {};
+  function WhisperEngine(size) {
+    var self = this, queue = [], busy = false, asr = null, stopping = null;
+    this.label = 'ブラウザ内 Whisper（' + size + '）';
+    this.local = true;
+    this.needsAudioCapture = function () { return true; };
+    this.keepAudio = true;
+    this.load = function () {
+      if (asrCache[size]) { asr = asrCache[size]; return Promise.resolve(); }
+      setStatus('モデルを読み込み中…（初回のみ数分）');
+      return import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.1').then(function (T) {
+        T.env.allowLocalModels = false;
+        var webgpu = !!navigator.gpu;
+        var opts = webgpu
+          ? { device: 'webgpu', dtype: { encoder_model: 'fp32', decoder_model_merged: 'q4' } }
+          : { device: 'wasm', dtype: 'q8' };
+        opts.progress_callback = function (p) {
+          if (p && p.status === 'progress' && p.file && /onnx/.test(p.file)) setStatus('モデルを読み込み中… ' + Math.round(p.progress || 0) + '%');
+        };
+        return T.pipeline('automatic-speech-recognition', 'Xenova/whisper-' + size, opts).catch(function (e) {
+          if (!webgpu) throw e;
+          return T.pipeline('automatic-speech-recognition', 'Xenova/whisper-' + size, { device: 'wasm', dtype: 'q8', progress_callback: opts.progress_callback });
+        });
+      }).then(function (p) { asr = asrCache[size] = p; setStatus(''); });
+    };
+    this.onSegment = function (seg) {
+      queue.push(seg);
+      if (queue.length === 6) msg($('runMsg'), 'warn', '文字起こしが話す速さに追いついていません。この端末では「Whisper（base）」か Chrome の方式をおすすめします。');
+      pump();
+    };
+    function pump() {
+      setStatus(queue.length ? '処理待ち ' + queue.length + ' 件' : '');
+      if (busy || !queue.length) { if (!busy && !queue.length && stopping) { stopping(); stopping = null; } return; }
+      busy = true;
+      var seg = queue.shift();
+      $('interim').textContent = '（認識中）…';
+      asr(seg.audio, { language: 'japanese', task: 'transcribe', chunk_length_s: 30 }).then(function (out) {
+        var text = String((out && out.text) || '').trim();
+        if (!RT.isHallucination(text)) {
+          var d = decideSpeaker(seg.start, seg.end);
+          addRow(seg.start, text, d.speaker, d.auto);
+        }
+      }).catch(function (e) {
+        msg($('runMsg'), 'warn', '一部の音声を文字起こしできませんでした：' + (e && e.message || e));
+      }).then(function () {
+        busy = false; $('interim').textContent = '';
+        pump();
+      });
+    }
+    this.start = function () { return asr ? Promise.resolve() : this.load(); };
+    this.pause = function () {};
+    this.resume = function () {};
+    this.stop = function () {
+      return new Promise(function (res) {
+        if (!busy && !queue.length) return res();
+        stopping = res;
+        setStatus('残り ' + (queue.length + (busy ? 1 : 0)) + ' 件を処理中…');
+      });
+    };
+    return self;
+  }
+
+  /* ---------- エンジン：テスト用 ---------- */
+  function MockEngine() {
+    var n = 0;
+    this.label = 'テスト'; this.local = true; this.keepAudio = false;
+    this.needsAudioCapture = function () { return true; };
+    this.onSegment = function (seg) {
+      n++;
+      var d = decideSpeaker(seg.start, seg.end);
+      addRow(seg.start, 'テスト発話' + n, d.speaker, d.auto);
+    };
+    this.start = function () { return Promise.resolve(); };
+    this.pause = this.resume = function () {};
+    this.stop = function () { return Promise.resolve(); };
+  }
+
+  /* ---------- エンジンの選択 ---------- */
+  function chooseEngine(choice) {
+    if (TEST_MODE) return Promise.resolve(new MockEngine());
+    if (choice === 'chrome-cloud') {
+      if (!SR) return Promise.reject(new Error('このブラウザは音声認識に対応していません。Chrome をお使いください。'));
+      if (!$('cloudOk').checked) return Promise.reject(new Error('Google 送信方式を使うには、同意のチェックが必要です。'));
+      return Promise.resolve(new ChromeEngine(false));
+    }
+    if (choice === 'whisper-small' || choice === 'whisper-base') return Promise.resolve(new WhisperEngine(choice.split('-')[1]));
+    // chrome-local / auto
+    return chromeLocalAvailability().then(function (st) {
+      if (st === 'available') return new ChromeEngine(true);
+      if (st === 'downloadable' || st === 'downloading') {
+        setStatus('端末内の日本語音声認識をダウンロード中…');
+        return chromeLocalInstall().then(function (ok) {
+          setStatus('');
+          if (ok) return new ChromeEngine(true);
+          if (choice === 'chrome-local') throw new Error('端末内の日本語音声認識を準備できませんでした。');
+          return new WhisperEngine(isMobile() || !navigator.gpu ? 'base' : 'small');
+        });
+      }
+      if (choice === 'chrome-local') throw new Error('この端末・ブラウザでは Chrome の端末内音声認識（日本語）が使えません。ブラウザ内 Whisper を選んでください。');
+      return new WhisperEngine(isMobile() || !navigator.gpu ? 'base' : 'small');
+    });
+  }
+  function isMobile() { return /Android|iPhone|iPad/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent)); }
+  function setStatus(s) { $('status').textContent = s || ''; }
+
+  /* ---------- 開始・一時停止・終了 ---------- */
+  var timerId = null;
+  function tick() { $('timer').textContent = RT.fmt(now()); }
+
+  function fail(text) {
+    msg($('runMsg'), 'err', text);
+    stopAll();
+  }
+
+  $('startBtn').addEventListener('click', function () {
+    if (running || calibrating) return;
+    msg($('setupMsg'), '', ''); msg($('runMsg'), '', '');
+    $('startBtn').disabled = true;
+    $('restoreBox').classList.add('hidden');
+    chooseEngine($('engine').value).then(function (eng) {
+      engine = eng;
+      return eng instanceof WhisperEngine ? eng.start() : null;
+    }).then(function () {
+      var needAudio = engine.needsAudioCapture();
+      running = true; paused = false; accepting = true; runStartedAt = performance.now();
+      var p = needAudio
+        ? startAudio(!!engine.keepAudio, function (seg) { if (engine.onSegment) engine.onSegment(seg); })
+            .then(function (a) { audio = a; analyzerRef = a.analyzer; })
+            .catch(function (e) {
+              if (engine instanceof ChromeEngine) {   // 自動判定用のマイクが使えないだけなら続行
+                $('spkMode').value = 'manual';
+                msg($('runMsg'), 'warn', '話者の自動判定を使えないため手動にしました。');
+                return;
+              }
+              throw e;
+            })
+        : Promise.resolve();
+      return p.then(function () { return engine instanceof ChromeEngine ? engine.start() : null; });
+    }).then(function () {
+      if (enginesUsed.indexOf(engine.label) < 0) enginesUsed.push(engine.label);
+      $('engineBadge').textContent = engine.label + (engine.local ? '（端末内処理）' : '（音声をGoogleに送信）');
+      $('engineBadge').className = 'badge ' + (engine.local ? 'local' : 'cloud');
+      $('pauseBtn').disabled = false; $('stopBtn').disabled = false;
+      $('setupCard').querySelectorAll('input,select,button').forEach(function (el) { el.disabled = true; });
+      timerId = setInterval(tick, 500);
+      if (spk.tooClose() && $('spkMode').value === 'auto') msg($('runMsg'), 'warn', '登録した2人の声の高さが近いため、自動判定の精度が低くなります。下のボタンで手動修正してください。');
+      if (navigator.wakeLock) navigator.wakeLock.request('screen').then(function (w) { wakeLock = w; }).catch(function () {});
+    }).catch(function (e) {
+      running = false; accepting = false;
+      $('startBtn').disabled = false;
+      if (audio) { audio.stop(); audio = null; }
+      var m = (e && e.name === 'NotAllowedError') ? 'マイクの使用が許可されていません。ブラウザの設定で許可してください。' : (e && e.message || String(e));
+      msg($('setupMsg'), 'err', m);
+    });
+  });
+
+  $('pauseBtn').addEventListener('click', function () {
+    if (!running) return;
+    if (!paused) {
+      elapsedBase = now(); paused = true;
+      if (audio) audio.analyzer.flush();
+      engine.pause();
+      this.textContent = '再開';
+      setStatus('一時停止中');
+    } else {
+      paused = false; runStartedAt = performance.now();
+      engine.resume();
+      this.textContent = '一時停止';
+      setStatus('');
+    }
+  });
+
+  var stopping = false;
+  function stopAll() {
+    if (stopping) return Promise.resolve();
+    stopping = true;
+    var eng = engine;
+    // まず録音を止める（終了ボタン以降の音声は一切扱わない）
+    if (running) elapsedBase = now();
+    accepting = false;
+    $('pauseBtn').disabled = true; $('stopBtn').disabled = true;
+    if (audio) { audio.analyzer.flush(); audio.stop(); audio = null; }
+    var p = eng ? eng.stop() : Promise.resolve();
+    return p.then(function () {
+      running = false; paused = false; stopping = false;
+      clearInterval(timerId); tick();
+      if (wakeLock) { try { wakeLock.release(); } catch (e) {} wakeLock = null; }
+      $('startBtn').disabled = false;
+      $('pauseBtn').textContent = '一時停止';
+      $('setupCard').querySelectorAll('input,select,button').forEach(function (el) { el.disabled = false; });
+      $('startBtn').textContent = rows.length ? '● 続きから開始' : '● 開始';
+      setStatus('');
+    });
+  }
+  $('stopBtn').addEventListener('click', function () {
+    stopAll().then(function () {
+      if (rows.length) msg($('runMsg'), 'ok', '終了しました。内容を確認して「テキスト保存」してください（' + rows.length + ' 発話）。');
+    });
+  });
+
+  /* ---------- 声の登録 ---------- */
+  function calibrate(sp) {
+    if (running || calibrating) return;
+    calibrating = true; $('startBtn').disabled = true;
+    var btn = $(sp === 'A' ? 'calA' : 'calB'), out = $(sp === 'A' ? 'calAval' : 'calBval');
+    btn.disabled = true; out.textContent = '話してください… 5';
+    var savedBase = elapsedBase;
+    running = true; paused = false; accepting = true; elapsedBase = 0; runStartedAt = performance.now();
+    var tmp;
+    startAudio(false, function () {}).then(function (a) {
+      tmp = a;
+      var left = 5;
+      var iv = setInterval(function () {
+        left--; out.textContent = left > 0 ? '話してください… ' + left : '解析中…';
+        if (left <= 0) {
+          clearInterval(iv);
+          var hz = tmp.analyzer.pitchBetween(0, 99);
+          tmp.stop(); running = false; accepting = false; calibrating = false; elapsedBase = savedBase; btn.disabled = false; $('startBtn').disabled = false;
+          if (hz > 0) {
+            spk.setRef(sp, hz);
+            out.textContent = '登録済み（約' + Math.round(hz) + 'Hz）';
+            msg($('calMsg'), spk.tooClose() ? 'warn' : '', spk.tooClose() ? '2人の声の高さが近いため、自動判定は外れやすくなります。' : '');
+          } else {
+            out.textContent = '声を検出できませんでした。もう一度お試しください';
+          }
+        }
+      }, 1000);
+    }).catch(function (e) {
+      running = false; accepting = false; calibrating = false; elapsedBase = savedBase; btn.disabled = false; $('startBtn').disabled = false; out.textContent = '未登録';
+      msg($('calMsg'), 'err', 'マイクを使えません：' + (e && e.message || e));
+    });
+  }
+  $('calA').addEventListener('click', function () { calibrate('A'); });
+  $('calB').addEventListener('click', function () { calibrate('B'); });
+
+  /* ---------- 保存・コピー・消去 ---------- */
+  function today() {
+    var d = new Date();
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  }
+  function fullText() {
+    var n = names();
+    return '【1on1記録】' + today() + ' ' + n.A + '×' + n.B + '\n' +
+      '文字起こし方式：' + engineLabel() + '\n' +
+      '※AIによる自動文字起こし・話者判定のため誤りを含む場合があります。\n\n' + RT.toText(rows, n) + '\n';
+  }
+  $('saveBtn').addEventListener('click', function () {
+    if (!rows.length) { msg($('runMsg'), 'warn', '保存する内容がありません。'); return; }
+    var n = names();
+    var blob = new Blob(['﻿' + fullText()], { type: 'text/plain;charset=utf-8' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = RT.safeName(today() + '_1on1記録_' + n.A + 'x' + n.B) + '.txt';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+    msg($('runMsg'), 'ok', '保存しました。保存後に「消去」を押すと、この端末に残っている下書きも削除されます。');
+  });
+  $('swapBtn').addEventListener('click', function () {
+    rows.forEach(function (r) { r.speaker = r.speaker === 'A' ? 'B' : 'A'; });
+    if (!isNaN(spk.mean.A) || !isNaN(spk.mean.B)) {   // 学習した声も入れ替え、以降の判定を合わせる
+      var m = spk.mean.A, n = spk.n.A; spk.mean.A = spk.mean.B; spk.n.A = spk.n.B; spk.mean.B = m; spk.n.B = n;
+    }
+    render(); saveDraft();
+  });
+  $('copyBtn').addEventListener('click', function () {
+    var t = fullText();
+    (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(function () {
+      msg($('runMsg'), 'ok', 'コピーしました。');
+    }).catch(function () {
+      var ta = document.createElement('textarea'); ta.value = t; document.body.appendChild(ta); ta.select();
+      var ok = false; try { ok = document.execCommand('copy'); } catch (e) {}
+      ta.remove();
+      msg($('runMsg'), ok ? 'ok' : 'warn', ok ? 'コピーしました。' : 'コピーできませんでした。テキスト保存をお使いください。');
+    });
+  });
+  $('clearBtn').addEventListener('click', function () {
+    if (running) { msg($('runMsg'), 'warn', '終了してから消去してください。'); return; }
+    if (rows.length && !confirmClear()) return;
+    rows = []; elapsedBase = 0; spk = new RT.SpeakerModel(); enginesUsed = []; restoredLabel = '';
+    $('restoreBox').classList.add('hidden');
+    $('calAval').textContent = '未登録'; $('calBval').textContent = '未登録';
+    render(); tick(); clearDraft();
+    $('startBtn').textContent = '● 開始';
+    msg($('runMsg'), 'ok', '消去しました（この端末の下書きも削除）。');
+  });
+  var clearArmed = 0;
+  function confirmClear() {
+    // ブラウザの確認ダイアログを使わず、2回押しで確定
+    if (Date.now() - clearArmed < 4000) { clearArmed = 0; return true; }
+    clearArmed = Date.now();
+    msg($('runMsg'), 'warn', 'もう一度「消去」を押すと、文字起こしを全て削除します（保存していない内容は戻せません）。');
+    return false;
+  }
+
+  window.addEventListener('beforeunload', function (e) { if (running) { e.preventDefault(); e.returnValue = ''; } });
+
+  // 対応状況の事前表示
+  if (!SR && !TEST_MODE) {
+    msg($('setupMsg'), 'warn', 'このブラウザは Chrome の音声認識に対応していないため、ブラウザ内 Whisper で動作します（PC の Chrome / Edge 推奨）。');
+  }
+  refreshNames();
+})();
+</script>
+</body>
+</html>
